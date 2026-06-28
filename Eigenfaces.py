@@ -185,13 +185,11 @@ def process_and_train(labels, train, num_images, h, w, classifier_type="logistic
     eigenfaces = calculate_eigenfaces(train, avg, num_eigenfaces)
     features = get_feature_representation(train, eigenfaces, avg, num_eigenfaces)
 
-    # Standardisierung nur bei Klassifikatoren, die es brauchen (Logistic Regression)
     if _uses_feature_scaling(classifier_type):
         feature_mean, feature_std = calculate_feature_statistics(features)
         features = standardize_features(features, feature_mean, feature_std)
         TRAINED_STANDARDIZATION[classifier_type] = (feature_mean, feature_std)
 
-    # Klassifikator bauen, trainieren und für späteren Zugriff speichern
     classifier = _build_classifier(classifier_type)
     classifier.fit(features, labels)
     TRAINED_CLASSIFIERS[classifier_type] = classifier
@@ -204,16 +202,10 @@ def train_both_classifiers(labels, train, num_images, h, w, num_eigenfaces=None)
     Train Logistic Regression and Gaussian Naive Bayes on the same PCA features.
     For Logistic Regression, standardize the PCA features with your own helper functions.
     """
-    eigenfaces, num_eigenfaces, avg = process_and_train(
-        labels, train, num_images, h, w,
-        classifier_type="logistic",
-        num_eigenfaces=num_eigenfaces,
-    )
-    process_and_train(
-        labels, train, num_images, h, w,
-        classifier_type="gaussian_nb",
-        num_eigenfaces=num_eigenfaces,
-    )
+    eigenfaces, num_eigenfaces, avg = process_and_train(labels, train, num_images, h, w, classifier_type="logistic", num_eigenfaces=num_eigenfaces)
+
+    process_and_train(labels, train, num_images, h, w, classifier_type="gaussian_nb", num_eigenfaces=num_eigenfaces)
+
     return eigenfaces, num_eigenfaces, avg
 
 
@@ -222,14 +214,32 @@ def classify_image(img, eigenfaces, avg, num_eigenfaces, h, w, classifier_type="
     Predict the class label of one image from its PCA coefficients.
     If Logistic Regression is used, apply the same feature standardization as during training.
     """
+
     img_2d = img.reshape(1, -1)
     features = get_feature_representation(img_2d, eigenfaces, avg, num_eigenfaces)
 
-    # 2. Bei logistic: dieselbe Standardisierung wie beim Training anwenden
     if _uses_feature_scaling(classifier_type):
         feature_mean, feature_std = TRAINED_STANDARDIZATION[classifier_type]
         features = standardize_features(features, feature_mean, feature_std)
 
-    # 3. Klassifikator holen und Label vorhersagen
     classifier = TRAINED_CLASSIFIERS[classifier_type]
     return classifier.predict(features)
+
+
+
+
+"""
+Exercise 4:
+
+- Depends on how a good reconstruction is definded, but with about 20 PCs some details are already showing up. Nonetheless
+there are still details missing for a precise reconstruction. But with 20 it is already possible to get an idea of how the
+person/symbol looks like
+
+- The logistic classifier worked better on both datasets as the accuracy was better on both
+
+- The face images and the Kaktovik symbols do not behave the same. While the faces are all the same, the Kaktovik Symbols
+have really diverse shapes such. Faces always consist of a egg formed shape with to pills and a nose inbetween. Of course 
+colour or light can change but they always have some similarity. That´s why you can already recognize a face after 5 PCs 
+but it is really hard to tell if the image is a Kaktovik Symbol after just 5PCs.
+
+"""
