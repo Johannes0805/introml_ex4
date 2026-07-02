@@ -98,8 +98,7 @@ def calculate_average_face(train):
     """
     Calculate the average image using all training images.
     """
-    # Training images are stored as row vectors (one image per row),
-    # so averaging over axis 0 yields the mean image as a 1D pixel vector.
+    # Mean value over each pixel
     return np.mean(train, axis=0)
 
 
@@ -107,23 +106,31 @@ def calculate_eigenfaces(train, avg, num_eigenfaces):
     """
     Calculate the principal directions of the centered training set using SVD.
     """
-    # Center the data by subtracting the average image (broadcast over rows).
-    centered = train - avg
-    # SVD: centered = U @ diag(S) @ Vh. The rows of Vh are the principal
-    # directions (eigenvectors of the covariance matrix), already orthonormal.
-    _, _, vh = np.linalg.svd(centered, full_matrices=False)
+
+    centered_train = train - avg
+
+    u, sigma, v_transpose = np.linalg.svd(centered_train, full_matrices=False)
+
+    if v_transpose.shape[0] < num_eigenfaces:
+        raise ValueError(f"There are not enough eigenfaces, only {v_transpose.shape[0]} eigenfaces "
+                         f"instead of {num_eigenfaces}")
+
     # Return the first num_eigenfaces principal components as row vectors.
-    return vh[:num_eigenfaces]
+    return v_transpose[0 : num_eigenfaces]
 
 
 def get_feature_representation(images, eigenfaces, avg, num_eigenfaces):
     """
     Project all images into the PCA space spanned by the first num_eigenfaces components.
     """
-    # Center the images, then project onto the first num_eigenfaces principal
-    # directions. Each resulting row holds the PCA coefficients of one image.
-    centered = images - avg
-    return centered @ eigenfaces[:num_eigenfaces].T
+    # Center the image as the train images given to svd were also centered
+
+    images_trained = images - avg
+
+    eigenfaces = eigenfaces[:num_eigenfaces]  # only take the required eigenfaces
+
+    return images_trained @ eigenfaces.T  # Swap rows and columns for matrix multiplication
+    # The columns contain the features for the pictures in the rows
 
 
 def calculate_feature_statistics(features):
@@ -133,11 +140,15 @@ def calculate_feature_statistics(features):
     Standardize every feature by centering it to zero mean
     and rescaling it to unit standard deviation. Implement this with NumPy only.
     """
+    # Get the mean of every feature
     feature_mean = np.mean(features, axis=0)
+
+    # Get the standard deviation of every feature
     feature_std = np.std(features, axis=0)
-    # Guard against division by zero: a feature with no variance is left
-    # unscaled by setting its standard deviation to one.
-    feature_std = np.where(feature_std == 0, 1.0, feature_std)
+
+    # Replace zero mean by one to avoid division by zero in standardize_features
+    feature_std[feature_std == 0] = 1
+
     return feature_mean, feature_std
 
 
@@ -154,12 +165,11 @@ def reconstruct_image(img, eigenfaces, avg, num_eigenfaces, h, w):
     """
     Reconstruct an image from the first num_eigenfaces principal components.
     """
-    # Treat the input as a single image row, project it into PCA space, then
-    # map it back: reconstruction = average + coefficients @ principal directions.
-    image_row = np.asarray(img, dtype=np.float64).reshape(1, -1)
-    coefficients = get_feature_representation(image_row, eigenfaces, avg, num_eigenfaces)
-    reconstruction = avg + coefficients @ eigenfaces[:num_eigenfaces]
-    return reconstruction.reshape(h, w)
+    features = get_feature_representation(img, eigenfaces, avg, num_eigenfaces)
+
+    reconstructed_img = features @ eigenfaces[:num_eigenfaces] + avg
+
+    return reconstructed_img.reshape(h, w)
 
 
 def process_and_train(labels, train, num_images, h, w, classifier_type="logistic", num_eigenfaces=None):
@@ -167,31 +177,16 @@ def process_and_train(labels, train, num_images, h, w, classifier_type="logistic
     Compute PCA features and train one classifier on top of them.
     For Logistic Regression, standardize the PCA features with your own helper functions.
     """
-    # 1) Average image and principal components from the training set.
     avg = calculate_average_face(train)
-    if num_eigenfaces is None:
-        # The centered data has rank at most num_images - 1, so cap accordingly.
-        num_eigenfaces = min(num_images - 1, train.shape[1])
     eigenfaces = calculate_eigenfaces(train, avg, num_eigenfaces)
-    # If the data is rank deficient, fewer components may be returned; keep
-    # the reported count consistent with what we actually have.
-    num_eigenfaces = eigenfaces.shape[0]
-
-    # 2) PCA coefficients used as features for the classifier.
     features = get_feature_representation(train, eigenfaces, avg, num_eigenfaces)
 
-    # 3) Optionally standardize (Logistic Regression only) and remember the
-    #    training statistics so the same transform can be reused at test time.
-    classifier = _build_classifier(classifier_type)
     if _uses_feature_scaling(classifier_type):
         feature_mean, feature_std = calculate_feature_statistics(features)
         features = standardize_features(features, feature_mean, feature_std)
         TRAINED_STANDARDIZATION[classifier_type] = (feature_mean, feature_std)
-    else:
-        # Gaussian Naive Bayes uses the raw PCA features.
-        TRAINED_STANDARDIZATION.pop(classifier_type, None)
 
-    # 4) Fit and store the trained classifier for later use in classify_image().
+    classifier = _build_classifier(classifier_type)
     classifier.fit(features, labels)
     TRAINED_CLASSIFIERS[classifier_type] = classifier
 
@@ -203,18 +198,11 @@ def train_both_classifiers(labels, train, num_images, h, w, num_eigenfaces=None)
     Train Logistic Regression and Gaussian Naive Bayes on the same PCA features.
     For Logistic Regression, standardize the PCA features with your own helper functions.
     """
-    # Train Logistic Regression first; reuse the resolved component count so both
-    # classifiers operate in the exact same PCA space.
-    eigenfaces, num_eigenfaces, avg = process_and_train(
-        labels, train, num_images, h, w,
-        classifier_type="logistic",
-        num_eigenfaces=num_eigenfaces,
-    )
-    process_and_train(
-        labels, train, num_images, h, w,
-        classifier_type="gaussian_nb",
-        num_eigenfaces=num_eigenfaces,
-    )
+    eigenfaces, num_eigenfaces, avg = process_and_train(labels, train, num_images, h, w, classifier_type="logistic",
+                                                        num_eigenfaces=num_eigenfaces)
+
+    process_and_train(labels, train, num_images, h, w, classifier_type="gaussian_nb", num_eigenfaces=num_eigenfaces)
+
     return eigenfaces, num_eigenfaces, avg
 
 
@@ -223,9 +211,9 @@ def classify_image(img, eigenfaces, avg, num_eigenfaces, h, w, classifier_type="
     Predict the class label of one image from its PCA coefficients.
     If Logistic Regression is used, apply the same feature standardization as during training.
     """
-    # Project the single image into PCA space (one feature row).
-    image_row = np.asarray(img, dtype=np.float64).reshape(1, -1)
-    features = get_feature_representation(image_row, eigenfaces, avg, num_eigenfaces)
+
+    img_2d = img.reshape(1, -1)
+    features = get_feature_representation(img_2d, eigenfaces, avg, num_eigenfaces)
 
     classifier = TRAINED_CLASSIFIERS.get(classifier_type)
     if classifier is None:
@@ -235,10 +223,26 @@ def classify_image(img, eigenfaces, avg, num_eigenfaces, h, w, classifier_type="
         # a shape-(1,) placeholder so the output contract still holds.
         return np.empty(1, dtype=object)
 
-    # Reuse the training-time standardization for Logistic Regression.
     if _uses_feature_scaling(classifier_type):
         feature_mean, feature_std = TRAINED_STANDARDIZATION[classifier_type]
         features = standardize_features(features, feature_mean, feature_std)
 
-    # Return the classifier output unchanged (shape (1,) for a single image).
+    classifier = TRAINED_CLASSIFIERS[classifier_type]
     return classifier.predict(features)
+
+
+"""
+Exercise 4:
+
+-Depends on how a good reconstruction is definded, but with about 20 PCs some details are already showing up. Nonetheless
+there are still details missing for a precise reconstruction. But with 20 it is already possible to get an idea of how the
+person/symbol looks like
+
+- The logistic classifier worked better on both datasets as the accuracy was better on both
+
+- The face images and the Kaktovik symbols do not behave the same. While the faces are all the same, the Kaktovik Symbols
+have really diverse shapes such. Faces always consist of a egg formed shape with to pills and a nose inbetween. Of course 
+colour or light can change but they always have some similarity. That´s why you can already recognize a face after 5 PCs 
+but it is really hard to tell if the image is a Kaktovik Symbol after just 5PCs.
+
+"""
